@@ -508,6 +508,259 @@ def _build_score_from_stems(
     return mix
 
 
+_NOTE_OFFSETS: dict[str, int] = {
+    "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3,
+    "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8,
+    "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+}
+
+
+def _note_hz(note: str) -> float:
+    name = note[:-1]
+    octave = int(note[-1])
+    midi = (octave + 1) * 12 + _NOTE_OFFSETS[name]
+    return 440.0 * (2.0 ** ((midi - 69) / 12.0))
+
+
+def _pan_stereo_clip(mono: np.ndarray, pan: float) -> np.ndarray:
+    p = max(-1.0, min(1.0, float(pan)))
+    gl = math.cos((p + 1.0) * math.pi * 0.25)
+    gr = math.sin((p + 1.0) * math.pi * 0.25)
+    return np.stack([mono * gl, mono * gr], axis=1).astype(np.float32)
+
+
+def _add_stereo_at(buf: np.ndarray, clip: np.ndarray, start_s: float, sr: int, gain: float = 1.0) -> None:
+    i0 = int(round(start_s * sr))
+    if i0 >= buf.shape[0] or clip.shape[0] <= 0:
+        return
+    if i0 < 0:
+        clip = clip[-i0:]
+        i0 = 0
+    n = min(clip.shape[0], buf.shape[0] - i0)
+    if n > 0:
+        buf[i0 : i0 + n] += clip[:n] * float(gain)
+
+
+def _soft_hall_reverb(stereo: np.ndarray, sr: int, wet: float = 0.34, decay: float = 0.50) -> np.ndarray:
+    """Silky multi-tap stereo reverb with low-pass hall damping (no metallic flutter)."""
+    n = stereo.shape[0]
+    if n == 0:
+        return stereo
+    taps_l = (37.3, 59.1, 89.7, 131.3, 193.7, 271.1, 383.3, 521.9)
+    taps_r = (41.7, 67.3, 97.1, 149.3, 211.7, 293.9, 409.1, 557.3)
+
+    win_pre = max(2, int(round(14 * sr / 48000.0)))
+    win_mid = max(3, int(round(28 * sr / 48000.0)))
+    win_end = max(2, int(round(18 * sr / 48000.0)))
+
+    send_l = _moving_average(stereo[:, 0], win_pre)
+    send_r = _moving_average(stereo[:, 1], win_pre)
+    wet_l = np.zeros(n, dtype=np.float32)
+    wet_r = np.zeros(n, dtype=np.float32)
+
+    for idx, (ml, mr) in enumerate(zip(taps_l, taps_r)):
+        dl = int(round(ml * 0.001 * sr))
+        dr = int(round(mr * 0.001 * sr))
+        g = decay * (0.78 ** idx)
+        if dl < n:
+            wet_l[dl:] += (0.72 * send_l + 0.28 * send_r)[:-dl] * g
+        if dr < n:
+            wet_r[dr:] += (0.72 * send_r + 0.28 * send_l)[:-dr] * g
+
+    for ml, mr, g in ((683.0, 727.0, 0.22), (1031.0, 1093.0, 0.12)):
+        dl = int(round(ml * 0.001 * sr))
+        dr = int(round(mr * 0.001 * sr))
+        if dl < n:
+            wet_l[dl:] += _moving_average(wet_r[:-dl], win_mid) * g
+        if dr < n:
+            wet_r[dr:] += _moving_average(wet_l[:-dr], win_mid) * g
+
+    wet_l = _moving_average(wet_l, win_end)
+    wet_r = _moving_average(wet_r, win_end)
+
+    out = np.empty_like(stereo)
+    out[:, 0] = stereo[:, 0] * (1.0 - wet * 0.25) + wet_l * wet
+    out[:, 1] = stereo[:, 1] * (1.0 - wet * 0.25) + wet_r * wet
+    return out
+
+
+def _rhodes_note(
+    freq: float,
+    dur_s: float,
+    sr: int,
+    velocity: float = 0.70,
+    pan: float = 0.0,
+    tremolo_hz: float = 0.55,
+) -> np.ndarray:
+    """Warm Fender Rhodes electric piano note with soft tine shimmer & stereo autopan."""
+    n = max(16, int(round(dur_s * sr)))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+
+    atk = min(n, max(1, int(round(0.011 * sr))))
+    rel = min(n, max(1, int(round(min(0.45, dur_s * 0.30) * sr))))
+    gate = np.ones(n, dtype=np.float64)
+    gate[:atk] = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, atk)))
+    gate[-rel:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, rel)))
+
+    tau = max(1.0, 3.2 * (260.0 / max(80.0, freq)) ** 0.35)
+    body = np.sin(2.0 * math.pi * freq * t) * np.exp(-t / tau)
+    h2 = 0.24 * np.sin(2.0 * math.pi * 2.0 * freq * t) * np.exp(-t / (tau * 0.45))
+    h3 = 0.06 * np.sin(2.0 * math.pi * 3.0 * freq * t) * np.exp(-t / (tau * 0.25))
+    tine = 0.11 * np.sin(2.0 * math.pi * 4.0 * freq * t) * np.exp(-t / 0.14)
+    mono = ((body + h2 + h3 + tine) * gate * velocity).astype(np.float32)
+
+    p0 = max(-0.85, min(0.85, pan))
+    lfo = 0.18 * np.sin(2.0 * math.pi * tremolo_hz * t) if tremolo_hz > 0.0 else 0.0
+    p_arr = np.clip(p0 + lfo, -1.0, 1.0)
+    gl = np.cos((p_arr + 1.0) * math.pi * 0.25).astype(np.float32)
+    gr = np.sin((p_arr + 1.0) * math.pi * 0.25).astype(np.float32)
+    return np.stack([mono * gl, mono * gr], axis=1)
+
+
+def _felt_piano_note(
+    freq: float,
+    dur_s: float,
+    sr: int,
+    velocity: float,
+    rng: np.random.Generator,
+    pan: float = 0.0,
+) -> np.ndarray:
+    """Close-mic intimate felt upright piano note with muffled wool hammer transient."""
+    n = max(16, int(round(dur_s * sr)))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+
+    atk = min(n, max(1, int(round(0.014 * sr))))
+    rel = min(n, max(1, int(round(min(0.35, dur_s * 0.28) * sr))))
+    gate = np.ones(n, dtype=np.float64)
+    gate[:atk] = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, atk)))
+    gate[-rel:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, rel)))
+
+    tau = max(0.9, 2.7 * (260.0 / max(75.0, freq)) ** 0.38)
+    sig = (
+        0.58 * np.sin(2.0 * math.pi * (freq * 0.9991) * t)
+        + 0.52 * np.sin(2.0 * math.pi * (freq * 1.0009) * t)
+    ) * np.exp(-t / tau)
+    sig += 0.22 * np.sin(2.0 * math.pi * 2.001 * freq * t) * np.exp(-t / (tau * 0.42))
+    sig += 0.08 * np.sin(2.0 * math.pi * 3.003 * freq * t) * np.exp(-t / (tau * 0.22))
+
+    h_n = min(n, int(round(0.038 * sr)))
+    win_h = max(3, int(round(36 * sr / 48000.0)))
+    noise = _moving_average(rng.standard_normal(h_n).astype(np.float32), win_h).astype(np.float64)
+    sig[:h_n] += noise * np.exp(-np.arange(h_n, dtype=np.float64) / (0.008 * sr)) * 0.24
+    return _pan_stereo_clip((sig * gate * velocity * 0.85).astype(np.float32), pan)
+
+
+def _warm_pad_chord(freqs: list[float], dur_s: float, sr: int, gain: float = 0.20) -> np.ndarray:
+    """Slow-attack warm string/cello ambient pad cushion."""
+    n = max(16, int(round(dur_s * sr)))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    atk = min(n, max(1, int(round(min(1.4, dur_s * 0.35) * sr))))
+    rel = min(n, max(1, int(round(min(1.6, dur_s * 0.40) * sr))))
+    env = np.ones(n, dtype=np.float64)
+    env[:atk] = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, atk)))
+    env[-rel:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, rel)))
+
+    left = np.zeros(n, dtype=np.float64)
+    right = np.zeros(n, dtype=np.float64)
+    for idx, f in enumerate(freqs):
+        vib = 0.0018 * np.sin(2.0 * math.pi * (0.28 + 0.05 * idx) * t)
+        fl, fr = f * 0.9965, f * 1.0035
+        vl = np.sin(2.0 * math.pi * fl * t + vib) + 0.22 * np.sin(4.0 * math.pi * fl * t + vib)
+        vr = np.sin(2.0 * math.pi * fr * t - vib) + 0.22 * np.sin(4.0 * math.pi * fr * t - vib)
+        pan = -0.55 + 1.10 * (idx / max(1, len(freqs) - 1))
+        left += vl * math.cos((pan + 1.0) * math.pi * 0.25)
+        right += vr * math.sin((pan + 1.0) * math.pi * 0.25)
+
+    scale = gain / max(1.0, math.sqrt(len(freqs)) * 1.6)
+    win_p = max(2, int(round(10 * sr / 48000.0)))
+    out = np.stack([left * env * scale, right * env * scale], axis=1).astype(np.float32)
+    out[:, 0] = _moving_average(out[:, 0], win_p)
+    out[:, 1] = _moving_average(out[:, 1], win_p)
+    return out
+
+
+def _celesta_bell(freq: float, dur_s: float, sr: int, velocity: float = 0.20, pan: float = 0.2) -> np.ndarray:
+    """Delicate glassy celesta / harmonic bell motif note."""
+    n = max(16, int(round(dur_s * sr)))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    atk = min(n, max(1, int(round(0.006 * sr))))
+    env = np.exp(-t / 1.45)
+    env[:atk] *= np.linspace(0.0, 1.0, atk)
+    sig = (
+        np.sin(2.0 * math.pi * freq * t)
+        + 0.28 * np.sin(2.0 * math.pi * 2.0 * freq * t) * np.exp(-t / 0.55)
+        + 0.09 * np.sin(2.0 * math.pi * 4.0 * freq * t) * np.exp(-t / 0.18)
+    ) * env * velocity
+    return _pan_stereo_clip(sig.astype(np.float32), pan)
+
+
+def _kalimba_marimba_note(freq: float, dur_s: float, sr: int, velocity: float = 0.30, pan: float = 0.0) -> np.ndarray:
+    """Warm wooden kalimba / soft marimba pulse for Shorts curiosity momentum."""
+    n = max(16, int(round(dur_s * sr)))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    atk = min(n, max(1, int(round(0.005 * sr))))
+    env = np.exp(-t / 0.28)
+    env[:atk] *= np.linspace(0.0, 1.0, atk)
+    sig = (
+        np.sin(2.0 * math.pi * freq * t)
+        + 0.25 * np.sin(2.0 * math.pi * 3.98 * freq * t) * np.exp(-t / 0.045)
+    ) * env * velocity
+    return _pan_stereo_clip(sig.astype(np.float32), pan)
+
+
+# Format-separated 3Blue1Brown chill harmonic palettes:
+# LONG (76 BPM, Eb major) — warm Rhodes + slow pad + celesta + subtle felt-piano dig arpeggios
+_LONG_PROGRESSIONS: dict[str, tuple[tuple[list[str], str, list[str]], ...]] = {
+    "curious": (
+        (["Eb3", "Bb3", "D4", "F4", "G4"], "Eb3", ["Eb3", "Bb3", "F4", "G4", "D4", "F4", "Bb3", "G4"]),
+        (["C3", "G3", "Bb3", "D4", "Eb4"], "C3", ["C3", "G3", "D4", "Eb4", "Bb3", "Eb4", "G3", "D4"]),
+        (["Ab2", "Eb3", "G3", "Bb3", "C4"], "Ab2", ["Ab2", "Eb3", "Bb3", "C4", "G3", "C4", "Eb3", "Bb3"]),
+        (["Bb2", "F3", "G3", "C4", "D4"], "Bb2", ["Bb2", "F3", "C4", "D4", "G3", "D4", "F3", "C4"]),
+    ),
+    "tension": (
+        (["C3", "G3", "Bb3", "D4", "Eb4"], "C3", ["C3", "G3", "Bb3", "Eb4", "D4", "Bb3", "G3", "Eb4"]),
+        (["Ab2", "Eb3", "G3", "C4", "Eb4"], "Ab2", ["Ab2", "Eb3", "G3", "C4", "G3", "Eb3", "C4", "G3"]),
+        (["F2", "C3", "Eb3", "Ab3", "Bb3"], "F2", ["F2", "C3", "Eb3", "Ab3", "Eb3", "C3", "Bb3", "Ab3"]),
+        (["G2", "C3", "D3", "G3", "C4"], "G2", ["G2", "C3", "D3", "G3", "C4", "G3", "D3", "C3"]),
+    ),
+    "resolve": (
+        (["Ab2", "Eb3", "G3", "Bb3", "C4"], "Ab2", ["Ab2", "Eb3", "G3", "Bb3", "C4", "Eb4", "Bb3", "G3"]),
+        (["Bb2", "F3", "G3", "C4", "D4"], "Bb2", ["Bb2", "F3", "G3", "C4", "D4", "F4", "C4", "G3"]),
+        (["Eb3", "Bb3", "D4", "F4", "G4"], "Eb3", ["Eb3", "Bb3", "D4", "F4", "G4", "Bb4", "F4", "D4"]),
+        (["Eb3", "G3", "Bb3", "D4", "F4"], "Eb3", ["Eb3", "G3", "Bb3", "D4", "F4", "G4", "D4", "Bb3"]),
+    ),
+}
+
+_LONG_MELODY: tuple[list[tuple[float, str]], ...] = (
+    [(0.5, "Bb4"), (2.0, "G4"), (3.0, "F4")],
+    [(0.5, "Eb5"), (1.75, "D5"), (3.0, "Bb4")],
+    [(0.5, "C5"), (2.25, "Bb4"), (3.25, "G4")],
+    [(0.5, "F4"), (2.0, "G4"), (3.0, "D5")],
+)
+
+# SHORT (86 BPM, C major) — muted Rhodes + hypnotic kalimba/marimba curiosity pulse + rounded bass
+_SHORT_PROGRESSIONS: dict[str, tuple[tuple[list[str], str, list[str]], ...]] = {
+    "curious": (
+        (["C3", "G3", "B3", "D4", "E4"], "C2", ["G4", "B4", "E5", "D5", "G4", "D5"]),
+        (["A2", "E3", "G3", "B3", "C4"], "A1", ["E4", "G4", "C5", "B4", "E4", "B4"]),
+        (["F2", "C3", "E3", "G3", "A3"], "F2", ["C4", "E4", "A4", "G4", "C5", "A4"]),
+        (["E2", "B2", "D3", "G3", "B3"], "E2", ["B4", "D5", "G4", "B4", "E5", "B4"]),
+    ),
+    "tension": (
+        (["A2", "E3", "G3", "B3", "C4"], "A1", ["E4", "A4", "C5", "B4", "A4", "E4"]),
+        (["F2", "C3", "E3", "A3", "C4"], "F2", ["C4", "F4", "A4", "E4", "A4", "F4"]),
+        (["D3", "A3", "C4", "E4", "F4"], "D2", ["D4", "F4", "A4", "C5", "A4", "E4"]),
+        (["E2", "B2", "D3", "A3", "B3"], "E2", ["E4", "A4", "B4", "D5", "B4", "A4"]),
+    ),
+    "resolve": (
+        (["F2", "C3", "E3", "G3", "A3"], "F2", ["C4", "E4", "A4", "G4", "C5", "E5"]),
+        (["G2", "D3", "E3", "A3", "B3"], "G2", ["D4", "G4", "B4", "A4", "D5", "B4"]),
+        (["C3", "G3", "B3", "D4", "E4"], "C2", ["G4", "B4", "D5", "E5", "G5", "E5"]),
+        (["C3", "E3", "G3", "B3", "D4"], "C2", ["E4", "G4", "C5", "D5", "E5", "C5"]),
+    ),
+}
+
+
 def build_musical_score(
     n_samples: int,
     sr: int,
@@ -516,7 +769,13 @@ def build_musical_score(
     is_short: bool = False,
     stems_dir: Path | None = None,
 ) -> np.ndarray:
-    """Synthesize a beat-reactive musical score (felt piano, arpeggios, optional sub pulse/stems).
+    """Synthesize a beat-reactive, non-repeating 3Blue1Brown-inspired chill musical score.
+
+    Strictly separates Long vs Short soundtracks:
+      - Long (`is_short=False`): 76 BPM Eb major — warm Rhodes, slow pad, sparse celesta bells,
+        and gentle felt-piano arpeggios during middle `dig` beats (no heavy sub-bass fatigue).
+      - Short (`is_short=True`): 86 BPM C major — muted Rhodes, syncopated kalimba/marimba pulse,
+        warm rounded low-register bass pulse, and subtle pre-climax air riser.
 
     Returns an RMS-normalized ``float32`` stereo array of shape ``(n_samples, 2)``.
     """
@@ -534,50 +793,148 @@ def build_musical_score(
     score = np.zeros((n_samples, 2), dtype=np.float32)
     dur_s = n_samples / float(sr)
 
-    # 1. Warm felt-piano / mellow FM-rhodes harmonic chord progression
-    chord_step_s = 2.0 if is_short else 3.0
-    t_cur = 0.0
-    chord_idx = 0
-    while t_cur < dur_s:
-        span = _span_at_time(beat_spans, t_cur)
-        role = str(span.get("role", "dig")).lower() if span else "dig"
-        is_climax = bool(span.get("climax", False)) if span else False
-        mood = _role_to_mood(role, is_climax=is_climax)
-
-        voicings = _CHORDS[mood]
-        freqs = voicings[chord_idx % len(voicings)]
-
-        # Overlap chords slightly for lush legato sustain
-        chord_len_s = min(chord_step_s + 0.45, dur_s - t_cur)
-        start_i = int(round(t_cur * sr))
-        chord_n = min(int(round(chord_len_s * sr)), n_samples - start_i)
-        if chord_n > 16:
-            chord_audio = _felt_piano_chord(chord_n, sr, freqs, rng)
-            score[start_i : start_i + chord_n] += chord_audio * 0.78
-
-        t_cur += chord_step_s
-        chord_idx += 1
-
-    # 2. Pacing-aware plucked arpeggio layer
-    score += _plucked_arpeggio(n_samples, sr, beat_spans, is_short=is_short, rng=rng) * 0.55
-
-    # 3. Shorts rhythmic sub-bass pulse + subtle pre-climax air riser
     if is_short:
-        score += _sub_pulse(n_samples, sr, beat_spans, bpm=112.0) * 0.65
+        # SHORT: 86 BPM C major — muted Rhodes + hypnotic kalimba/marimba pulse + rounded bass
+        bpm = 86.0
+        beat_s = 60.0 / bpm
+        bar_s = 4.0 * beat_s
+        pulse_offsets = (0.0, 0.75, 1.5, 2.0, 2.75, 3.5)
+        t_cur = 0.0
+        bar_idx = 0
+        while t_cur < dur_s:
+            span = _span_at_time(beat_spans, t_cur)
+            role = str(span.get("role", "hook")).lower() if span else "hook"
+            is_climax = bool(span.get("climax", False)) if span else False
+            mood = _role_to_mood(role, is_climax=is_climax)
+
+            ch, bass_nm, kal_notes = _SHORT_PROGRESSIONS[mood][bar_idx % 4]
+            pad_freqs = [_note_hz(bass_nm), _note_hz(ch[1]), _note_hz(ch[3])]
+            _add_stereo_at(score, _warm_pad_chord(pad_freqs, bar_s + 0.9, sr, gain=0.16), t_cur, sr)
+
+            for idx, nm in enumerate(ch):
+                _add_stereo_at(
+                    score,
+                    _rhodes_note(_note_hz(nm), bar_s * 1.05, sr, velocity=0.33, pan=-0.28 + 0.14 * idx, tremolo_hz=0.72),
+                    t_cur + idx * 0.036,
+                    sr,
+                )
+
+            # Warm rounded bass on beats 1 and 3
+            _add_stereo_at(score, _rhodes_note(_note_hz(bass_nm), beat_s * 1.9, sr, velocity=0.34, pan=0.0, tremolo_hz=0.0), t_cur, sr)
+            if bar_idx >= 1:
+                _add_stereo_at(
+                    score,
+                    _rhodes_note(_note_hz(bass_nm), beat_s * 1.8, sr, velocity=0.25, pan=0.0, tremolo_hz=0.0),
+                    t_cur + 2.0 * beat_s,
+                    sr,
+                )
+
+            # Gentle kalimba/marimba curiosity pulse
+            for k_idx, (off, nm) in enumerate(zip(pulse_offsets, kal_notes)):
+                vel = float(0.24 + (0.05 if k_idx in (0, 3) else 0.0) + rng.uniform(-0.02, 0.02))
+                pan = -0.30 if (k_idx % 2 == 0) else 0.30
+                _add_stereo_at(
+                    score,
+                    _kalimba_marimba_note(_note_hz(nm), 0.72, sr, velocity=vel, pan=pan),
+                    t_cur + off * beat_s + float(rng.uniform(-0.005, 0.005)),
+                    sr,
+                )
+
+            t_cur += bar_s
+            bar_idx += 1
+
+        # Rhythmic low-register sub-bass pulse (< 105 Hz) for Short mobile punch
+        score += _sub_pulse(n_samples, sr, beat_spans, bpm=112.0) * 0.55
+
         for sp in beat_spans:
             if bool(sp.get("climax", False)) or str(sp.get("role", "")).lower() == "climax":
                 riser_start = max(0.0, float(sp.get("start", 0.0)) - 0.75)
-                riser_audio = _sfx_riser(sr, rng, dur_s=0.75) * 0.18
+                riser_audio = _sfx_riser(sr, rng, dur_s=0.75) * 0.16
                 s_i = int(round(riser_start * sr))
                 e_i = min(n_samples, s_i + len(riser_audio))
                 if e_i > s_i:
                     score[s_i:e_i] += riser_audio[: e_i - s_i]
 
-    # 4. 0.75 s pre-climax breath duck & resolution swell
+        score = _soft_hall_reverb(score, sr, wet=0.30, decay=0.45)
+    else:
+        # LONG: 76 BPM Eb major — warm Rhodes + slow pad + sparse celesta + subtle felt-piano dig arpeggios
+        bpm = 76.0
+        beat_s = 60.0 / bpm
+        bar_s = 4.0 * beat_s
+        t_cur = 0.0
+        bar_idx = 0
+        while t_cur < dur_s:
+            span = _span_at_time(beat_spans, t_cur)
+            role = str(span.get("role", "dig")).lower() if span else "dig"
+            is_climax = bool(span.get("climax", False)) if span else False
+            pause_after = float(span.get("pause_after_s", 0.0)) if span else 0.0
+            span_end = float(span.get("end", dur_s)) if span else dur_s
+            in_pause_room = pause_after > 0.05 and t_cur >= (span_end - pause_after)
+            mood = _role_to_mood(role, is_climax=is_climax)
+
+            ch, anchor_nm, arp_notes = _LONG_PROGRESSIONS[mood][bar_idx % 4]
+            pad_freqs = [_note_hz(ch[0]), _note_hz(ch[2]), _note_hz(ch[3])]
+            _add_stereo_at(score, _warm_pad_chord(pad_freqs, bar_s + 1.2, sr, gain=0.22), t_cur, sr)
+
+            # Gently rolled Rhodes chord with human micro-timing
+            for idx, nm in enumerate(ch):
+                jitter = float(rng.uniform(-0.008, 0.008))
+                vel = float(0.40 + rng.uniform(-0.04, 0.05))
+                pan = -0.35 + 0.70 * (idx / max(1, len(ch) - 1))
+                _add_stereo_at(
+                    score,
+                    _rhodes_note(_note_hz(nm), bar_s * 1.18, sr, velocity=vel, pan=pan, tremolo_hz=0.55),
+                    t_cur + idx * 0.052 + jitter,
+                    sr,
+                )
+
+            # Mid-register warm anchor (kept above sub band to prevent long-form ear fatigue)
+            _add_stereo_at(
+                score,
+                _rhodes_note(_note_hz(anchor_nm), bar_s * 0.92, sr, velocity=0.30, pan=0.0, tremolo_hz=0.0),
+                t_cur,
+                sr,
+            )
+
+            # Subtle felt-piano arpeggios during middle `dig` passages (resting in pause rooms)
+            if role == "dig" and bar_idx >= 2 and not in_pause_room:
+                for s_idx, nm in enumerate(arp_notes):
+                    arch = math.sin(math.pi * (s_idx + 0.5) / len(arp_notes))
+                    vel = float(0.18 + 0.10 * arch + rng.uniform(-0.02, 0.02))
+                    pan = -0.30 + 0.60 * (s_idx / max(1, len(arp_notes) - 1))
+                    _add_stereo_at(
+                        score,
+                        _felt_piano_note(_note_hz(nm), beat_s * 2.2, sr, velocity=vel, rng=rng, pan=pan),
+                        t_cur + s_idx * (beat_s * 0.5) + float(rng.uniform(-0.010, 0.010)),
+                        sr,
+                    )
+
+            # Sparse floating celesta bells (dropped on `wall`/`tension` beats so tension breathes)
+            if mood != "tension" and (bar_idx >= 1 or is_climax):
+                for beat_off, nm in _LONG_MELODY[bar_idx % len(_LONG_MELODY)]:
+                    _add_stereo_at(
+                        score,
+                        _celesta_bell(
+                            _note_hz(nm),
+                            2.8,
+                            sr,
+                            velocity=float(0.18 + rng.uniform(-0.02, 0.03)),
+                            pan=float(rng.uniform(-0.42, 0.42)),
+                        ),
+                        t_cur + beat_off * beat_s + float(rng.uniform(-0.012, 0.012)),
+                        sr,
+                    )
+
+            t_cur += bar_s
+            bar_idx += 1
+
+        score = _soft_hall_reverb(score, sr, wet=0.38, decay=0.52)
+
+    # 0.75 s pre-climax breath duck & resolution swell (applied AFTER reverb so the dip is clean!)
     climax_env = _build_climax_envelope(n_samples, sr, beat_spans)
     score *= climax_env[:, None]
 
-    # 5. Smooth fade-in/out & RMS normalization
+    # Smooth fade-in/out & RMS normalization
     score = _apply_fades(score, sr, fade_in_s=0.35, fade_out_s=0.75)
     return _rms_normalize(score, target_rms=0.18)
 
