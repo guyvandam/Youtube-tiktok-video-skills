@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Interview Videos v2 — Stage</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-track="quant">
+  <div id="stage-viewport">
+    <div id="stage" data-mode="video">
+      <div id="backdrop"></div>
+      <div id="scene-root"></div>
+      <div id="host-root"></div>
+      <div id="overlay-root"></div>
+      <div id="safe-zone-overlay"></div>
+    </div>
+  </div>
+
+  <!-- Interactive ?preview=1 Floating Bottom Scrub Toolbar -->
+  <div id="preview-toolbar" aria-label="Stage Preview Controls">
+    <div class="pt-row">
+      <button id="pt-play" class="pt-btn" type="button">Play</button>
+      <input
+        id="pt-scrub"
+        class="pt-slider"
+        type="range"
+        min="0"
+        max="10"
+        step="0.016667"
+        value="0"
+      />
+      <span id="pt-readout" class="pt-readout">00.00s / 00.00s (f0)</span>
+      <button id="pt-safezones" class="pt-btn" type="button">Safe Zones</button>
+      <button id="pt-mode" class="pt-btn" type="button">Mode: Video</button>
+    </div>
+    <div id="pt-cues" class="pt-cues"></div>
+  </div>
+
+  <script type="module">
+    import {
+      clamp,
+      cueAt,
+      easeOutBack,
+      easeOutCubic,
+      richTextHTML,
+      toggleSafeZones,
+    } from "./core.js";
+    import { createHostRig } from "./host.js";
+
+    const stageEl = document.getElementById("stage");
+    const viewportEl = document.getElementById("stage-viewport");
+    const sceneRoot = document.getElementById("scene-root");
+    const hostRoot = document.getElementById("host-root");
+    const overlayRoot = document.getElementById("overlay-root");
+
+    // Preview toolbar DOM refs
+    const playBtn = document.getElementById("pt-play");
+    const scrubInput = document.getElementById("pt-scrub");
+    const readoutEl = document.getElementById("pt-readout");
+    const safeZonesBtn = document.getElementById("pt-safezones");
+    const modeBtn = document.getElementById("pt-mode");
+    const cueBarEl = document.getElementById("pt-cues");
+
+    const params = new URLSearchParams(window.location.search);
+    const isPreview =
+      params.get("preview") === "1" || params.get("preview") === "true";
+
+    let activeManifest = null;
+    let activeHostRig = null;
+    let directorsModule = null;
+    let currentTime = 0;
+    let currentMode = params.get("mode") === "cover" ? "cover" : "video";
+    let isPlaying = false;
+    let lastRafMs = null;
+    let rafId = null;
+
+    if (isPreview) {
+      document.body.classList.add("is-preview");
+    }
+
+    /**
+     * Auto-scale 1080x1920 stage cleanly inside desktop viewport in ?preview=1 mode.
+     */
+    function fitStageToViewport() {
+      if (!isPreview) {
+        stageEl.style.transform = "";
+        return;
+      }
+      const pad = 28;
+      const availW = Math.max(200, viewportEl.clientWidth - pad);
+      const availH = Math.max(200, viewportEl.clientHeight - pad);
+      const scale = Math.min(availW / 1080, availH / 1920, 1);
+      stageEl.style.transform = `scale(${scale.toFixed(4)})`;
+    }
+
+    if (isPreview) {
+      window.addEventListener("resize", fitStageToViewport);
+      fitStageToViewport();
+    }
+
+    /**
+     * Sample normalized lip-sync RMS amplitude [0, 1] at timeSec.
+     */
+    function sampleLipAmp(manifest, timeSec) {
+      const arr = manifest && manifest.lip_sync;
+      if (!Array.isArray(arr) || arr.length === 0) return 0;
+      const fps = Number(manifest.fps) > 0 ? Number(manifest.fps) : 60;
+      const idx = clamp(Math.floor(timeSec * fps), 0, arr.length - 1);
+      return clamp(Number(arr[idx]) || 0, 0, 1);
+    }
+
+    /**
+     * Graceful standalone fallback renderer when ./directors.js is not present yet.
+     */
+    function renderFallbackScene(manifest, t, mode, hostRig, lipAmp) {
+      const { index, cue, localT, progress, inPause, pauseProgress } = cueAt(
+        manifest,
+        t
+      );
+      const enter = easeOutBack(clamp(localT / 0.45, 0, 1));
+      const overall =
+        manifest.duration > 0 ? clamp(t / manifest.duration, 0, 1) : 0;
+
+      if (mode === "cover") {
+        sceneRoot.innerHTML = `
+          <div class="fallback-stage" style="top:340px;">
+            <div>
+              <span class="pill pill--primary">${richTextHTML(
+                manifest.badge || `${(manifest.track || "quant").toUpperCase()} INTERVIEW`
+              )}</span>
+            </div>
+            <h1 class="fallback-headline" style="font-size:74px;">
+              ${richTextHTML(manifest.title || "Interview Videos v2 Stage")}
+            </h1>
+            <div class="glass-box glass-box--gold fallback-cue-card">
+              <p class="fallback-cue-text">
+                ${richTextHTML(
+                  (manifest.cover && manifest.cover.hook) ||
+                    (cue && cue.text) ||
+                    "Stage ready in {gold:Cover Mode}."
+                )}
+              </p>
+            </div>
+          </div>
+        `;
+        overlayRoot.innerHTML = "";
+        if (hostRig) {
+          hostRig.update(
+            {
+              visible: true,
+              x: 780,
+              scale: 1.08,
+              facing: -1,
+              expression: "thinking",
+              pointTarget: [500, 620],
+              pointerStick: true,
+              walking: 0,
+            },
+            t,
+            0.15
+          );
+        }
+        return;
+      }
+
+      const cueStyle = (cue && cue.style) || "explain";
+      const boxTone =
+        cueStyle === "hook"
+          ? "glass-box--gold"
+          : cueStyle === "twist"
+            ? "glass-box--warn"
+            : cueStyle === "outro"
+              ? "glass-box--good"
+              : "glass-box--alt";
+
+      sceneRoot.innerHTML = `
+        <div class="fallback-stage">
+          <div>
+            <span class="pill pill--primary">${richTextHTML(
+              manifest.badge || `${(manifest.track || "quant").toUpperCase()} · STAGE DEMO`
+            )}</span>
+          </div>
+          <h1 class="fallback-headline">
+            ${richTextHTML(manifest.title || "Interview Videos v2")}
+          </h1>
+          <div class="glass-box ${boxTone} fallback-cue-card" style="transform:translateY(${(
+            (1 - enter) *
+            28
+          ).toFixed(1)}px);opacity:${easeOutCubic(
+            clamp(localT / 0.25, 0, 1)
+          ).toFixed(3)};">
+            <div class="fallback-cue-meta">
+              <span>CUE ${index + 1} / ${(manifest.cues || []).length} · ${(
+                (cue && cue.id) ||
+                "idle"
+              ).toUpperCase()}</span>
+              <span class="tabular-nums">${
+                inPause
+                  ? `PAUSE ${(pauseProgress * 100).toFixed(0)}%`
+                  : `${t.toFixed(2)}s`
+              }</span>
+            </div>
+            <p class="fallback-cue-text">${richTextHTML(
+              (cue && cue.text) || "Waiting for cues..."
+            )}</p>
+          </div>
+          <div class="fallback-progress-track">
+            <div class="fallback-progress-fill" style="width:${(
+              overall * 100
+            ).toFixed(2)}%;"></div>
+          </div>
+        </div>
+      `;
+      overlayRoot.innerHTML = "";
+
+      if (hostRig) {
+        const st = (cue && cue.stage_state) || {};
+        hostRig.update(
+          {
+            visible: true,
+            x: typeof st.x === "number" ? st.x : 250,
+            scale: typeof st.scale === "number" ? st.scale : 1.0,
+            facing: typeof st.facing === "number" ? st.facing : 1,
+            expression: st.expression || (inPause ? "thinking" : "neutral"),
+            pointTarget: st.pointTarget || [540, 740],
+            pointerStick:
+              typeof st.pointerStick === "boolean" ? st.pointerStick : true,
+            walking: typeof st.walking === "number" ? st.walking : 0,
+          },
+          t,
+          lipAmp
+        );
+      }
+    }
+
+    /**
+     * Rebuild cue jump pills in the ?preview=1 toolbar.
+     */
+    function rebuildPreviewControls(manifest) {
+      if (!isPreview || !manifest) return;
+      const dur = Math.max(0.01, Number(manifest.duration) || 1);
+      const fps = Number(manifest.fps) || 60;
+      scrubInput.min = "0";
+      scrubInput.max = String(dur);
+      scrubInput.step = String(1 / fps);
+      scrubInput.value = String(clamp(currentTime, 0, dur));
+
+      cueBarEl.innerHTML = "";
+      (manifest.cues || []).forEach((cue, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pt-cue-btn";
+        btn.dataset.cueIndex = String(i);
+        btn.textContent = `${i + 1}. ${cue.id || cue.scene || "cue"} (${Number(
+          cue.start || 0
+        ).toFixed(1)}s)`;
+        btn.addEventListener("click", () => {
+          currentTime = Number(cue.start) || 0;
+          window.renderAt(currentTime, currentMode);
+        });
+        cueBarEl.appendChild(btn);
+      });
+    }
+
+    /**
+     * Sync preview HUD readout & active cue highlight.
+     */
+    function updatePreviewHUD(t) {
+      if (!isPreview || !activeManifest) return;
+      const dur = Number(activeManifest.duration) || 0;
+      const fps = Number(activeManifest.fps) || 60;
+      const frame = Math.floor(t * fps);
+      scrubInput.value = String(t);
+      readoutEl.textContent = `${t.toFixed(2).padStart(5, "0")}s / ${dur
+        .toFixed(2)
+        .padStart(5, "0")}s (f${frame})`;
+
+      const { index } = cueAt(activeManifest, t);
+      for (const btn of cueBarEl.querySelectorAll(".pt-cue-btn")) {
+        btn.classList.toggle(
+          "is-current",
+          Number(btn.dataset.cueIndex) === index
+        );
+      }
+    }
+
+    /**
+     * Global Stage API: Load an episode manifest, wait for fonts & host SVG rig.
+     */
+    window.loadEpisode = async function loadEpisode(manifest) {
+      activeManifest = manifest;
+      const track = (manifest && manifest.track) || "quant";
+      document.body.dataset.track = track;
+
+      // Clear previous stage mounts
+      sceneRoot.innerHTML = "";
+      hostRoot.innerHTML = "";
+      overlayRoot.innerHTML = "";
+      activeHostRig = null;
+
+      // Wait for bundled local fonts to finish loading
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+
+      // Mount host rig if episode uses a host persona
+      if (manifest && manifest.has_host) {
+        const defaultPersona = track === "finance" ? "pivot_finance" : "pivot_quant";
+        const persona = manifest.host_persona || defaultPersona;
+        activeHostRig = await createHostRig(hostRoot, persona);
+      }
+
+      // Dynamically import ./directors.js if present; fall back gracefully otherwise
+      if (!directorsModule) {
+        try {
+          directorsModule = await import("./directors.js");
+        } catch (_err) {
+          directorsModule = null;
+        }
+      }
+
+      currentTime = 0;
+      rebuildPreviewControls(manifest);
+      window.renderAt(0, currentMode);
+
+      return {
+        ready: true,
+        slug: manifest ? manifest.slug : "",
+        duration: manifest ? manifest.duration : 0,
+        hasDirectors: Boolean(
+          directorsModule &&
+            typeof directorsModule.renderEpisodeScene === "function"
+        ),
+      };
+    };
+
+    /**
+     * Global Stage API: Synchronous deterministic render at timeSec.
+     */
+    window.renderAt = function renderAt(timeSec, mode = "video") {
+      if (!activeManifest) return;
+      const dur = Number(activeManifest.duration) || 0;
+      const t = clamp(Number(timeSec) || 0, 0, Math.max(0, dur));
+      currentTime = t;
+      currentMode = mode === "cover" ? "cover" : "video";
+      stageEl.dataset.mode = currentMode;
+
+      const lipAmp = sampleLipAmp(activeManifest, t);
+
+      if (
+        directorsModule &&
+        typeof directorsModule.renderEpisodeScene === "function"
+      ) {
+        directorsModule.renderEpisodeScene(
+          activeManifest.slug,
+          activeManifest,
+          t,
+          currentMode,
+          activeHostRig,
+          { sceneRoot, overlayRoot, hostRoot, lipAmp }
+        );
+      } else {
+        renderFallbackScene(
+          activeManifest,
+          t,
+          currentMode,
+          activeHostRig,
+          lipAmp
+        );
+      }
+
+      updatePreviewHUD(t);
+    };
+
+    // ---- Wire Interactive ?preview=1 Toolbar ----
+    function stopPlayback() {
+      isPlaying = false;
+      lastRafMs = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      playBtn.textContent = "Play";
+      playBtn.classList.remove("is-active");
+    }
+
+    function playbackTick(rafMs) {
+      if (!isPlaying || !activeManifest) return;
+      if (lastRafMs === null) {
+        lastRafMs = rafMs;
+      }
+      const dt = clamp((rafMs - lastRafMs) / 1000, 0, 0.1);
+      lastRafMs = rafMs;
+
+      const dur = Math.max(0.01, Number(activeManifest.duration) || 1);
+      let nextT = currentTime + dt;
+      if (nextT >= dur) {
+        nextT = 0;
+      }
+      window.renderAt(nextT, currentMode);
+      rafId = requestAnimationFrame(playbackTick);
+    }
+
+    playBtn.addEventListener("click", () => {
+      if (!activeManifest) return;
+      if (isPlaying) {
+        stopPlayback();
+      } else {
+        isPlaying = true;
+        lastRafMs = null;
+        playBtn.textContent = "Pause";
+        playBtn.classList.add("is-active");
+        rafId = requestAnimationFrame(playbackTick);
+      }
+    });
+
+    scrubInput.addEventListener("input", () => {
+      if (isPlaying) stopPlayback();
+      window.renderAt(Number(scrubInput.value) || 0, currentMode);
+    });
+
+    safeZonesBtn.addEventListener("click", () => {
+      const on = toggleSafeZones();
+      safeZonesBtn.classList.toggle("is-active", on);
+    });
+
+    modeBtn.addEventListener("click", () => {
+      currentMode = currentMode === "video" ? "cover" : "video";
+      modeBtn.textContent =
+        currentMode === "cover" ? "Mode: Cover" : "Mode: Video";
+      modeBtn.classList.toggle("is-active", currentMode === "cover");
+      window.renderAt(currentTime, currentMode);
+    });
+
+    if (params.get("safezones") === "1") {
+      toggleSafeZones(true);
+      safeZonesBtn.classList.add("is-active");
+    }
+    if (currentMode === "cover") {
+      modeBtn.textContent = "Mode: Cover";
+      modeBtn.classList.add("is-active");
+    }
+
+    /**
+     * Build a deterministic synthetic manifest for standalone ?preview=1 testing
+     * when no ?manifest=... URL parameter is provided.
+     */
+    function buildDemoManifest() {
+      const fps = 60;
+      const duration = 12.0;
+      const lipSync = [];
+      for (let f = 0; f < duration * fps; f += 1) {
+        const sec = f / fps;
+        const inPause = sec >= 6.0 && sec < 8.2;
+        const amp = inPause
+          ? 0
+          : clamp(
+              Math.abs(Math.sin(sec * 11.5)) * 0.72 +
+                Math.max(0, Math.sin(sec * 4.2)) * 0.28,
+              0,
+              1
+            );
+        lipSync.push(Number(amp.toFixed(3)));
+      }
+      return {
+        slug: "stage_standalone_demo",
+        track: params.get("track") || "quant",
+        badge: "QUANT INTERVIEW · STAGE CHECK",
+        title: "The Dealer's {gold:75% Trap}",
+        fps,
+        width: 1080,
+        height: 1920,
+        duration,
+        has_host: (params.get("track") || "quant") !== "coding",
+        host_persona: params.get("track") === "finance" ? "pivot_finance" : "pivot_quant",
+        cues: [
+          {
+            id: "hook",
+            scene: "hook",
+            style: "hook",
+            start: 0.0,
+            speech_end: 3.8,
+            end: 4.0,
+            pause_duration: 0.2,
+            text: "Three cards. One {gold:secret bias}. Almost everyone gets the odds {warn:wrong}.",
+            stage_state: { expression: "thinking", x: 240, pointTarget: [560, 620] },
+          },
+          {
+            id: "pause",
+            scene: "choice",
+            style: "explain",
+            start: 4.0,
+            speech_end: 6.0,
+            end: 8.2,
+            pause_duration: 2.2,
+            text: "Dealer shows {warn:Red}. What are the odds the back is also {good:Red}?",
+            stage_state: { expression: "shocked", x: 240, pointTarget: [620, 740] },
+          },
+          {
+            id: "reveal",
+            scene: "outro",
+            style: "outro",
+            start: 8.2,
+            speech_end: 11.8,
+            end: 12.0,
+            pause_duration: 0.2,
+            text: "Not {muted:2/3} — the exact Bayesian answer is {good:4/7} ({gold:57.1%}).",
+            stage_state: { expression: "smug", x: 260, pointTarget: [580, 660] },
+          },
+        ],
+        lip_sync: lipSync,
+        sfx_events: [],
+        payload: {},
+        cover: {
+          hook: "One secret {gold:75% dealer bias}. Is the back {good:Red}?",
+        },
+      };
+    }
+
+    // Auto-bootstrap when opened in ?preview=1 or with ?manifest=<url>
+    const manifestUrl = params.get("manifest");
+    if (manifestUrl) {
+      fetch(manifestUrl)
+        .then((res) => {
+          if (!res.ok) {
+            throw new Error(`Failed to fetch manifest ${manifestUrl}: ${res.status}`);
+          }
+          return res.json();
+        })
+        .then((data) => window.loadEpisode(data))
+        .catch((err) => {
+          console.error(err);
+          sceneRoot.innerHTML = `<div class="fallback-stage"><div class="glass-box glass-box--warn fallback-cue-card"><p class="fallback-cue-text">Failed to load manifest: ${richTextHTML(
+            String(err.message || err)
+          )}</p></div></div>`;
+        });
+    } else if (isPreview) {
+      window.loadEpisode(buildDemoManifest());
+    }
+  </script>
+</body>
+</html>
