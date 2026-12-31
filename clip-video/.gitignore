@@ -1,0 +1,23 @@
+# Runtime outputs and working media
+work/
+output/
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.mp3
+*.jpg
+*.jpeg
+*.png
+
+# Secrets / session cookies (NEVER commit)
+cookies.txt
+*.cookies.txt
+.env
+
+# Python / tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/

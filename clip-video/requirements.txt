@@ -1,0 +1,11 @@
+# Core Python dependencies for clip-video
+yt-dlp>=2026.1.1
+faster-whisper>=1.1.0
+ctranslate2>=4.5.0
+numpy>=1.26.0
+opencv-python>=4.9.0
+Pillow>=10.0.0
+torch>=2.1.0
+
+# Dev / testing
+pytest>=7.4.0
