@@ -166,3 +166,19 @@ def test_build_initial_prompt_and_normalize_transcript_slips():
     )
     assert cross["segments"][1]["text"] == "using Claude Code low-key though"
     assert [w["word"] for w in cross["segments"][1]["words"]] == ["using", "Claude", "Code"]
+
+
+def test_fill_gaps_adds_only_speech_that_the_first_pass_missed():
+    from tools.transcript import fill_gaps
+
+    def segment(*words):
+        packed = [{"start": a, "end": b, "word": w} for a, b, w in words]
+        return {"start": packed[0]["start"], "end": packed[-1]["end"], "text": "", "words": packed}
+
+    first = {"language": "en", "segments": [segment((0.2, 0.5, "good"), (0.5, 0.9, "job")), segment((6.0, 6.4, "HR"))]}
+    second = {
+        "language": "en",
+        "segments": [segment((0.2, 0.6, "god"), (3.0, 3.4, "are"), (3.4, 3.8, "you")), segment((8.0, 8.3, "ow"))],
+    }
+    words = [w["word"] for s in fill_gaps(first, second)["segments"] for w in s["words"]]
+    assert words == ["good", "job", "are", "you", "HR", "ow"]

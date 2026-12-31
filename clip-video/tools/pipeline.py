@@ -26,7 +26,7 @@ from tools.layout import (
 from tools.package import cleanup_work, publish_analysis, write_clip_txt, write_zero_clip_run
 from tools.run import prepare_run
 from tools.scan import run_scan
-from tools.transcript import build_initial_prompt, needs_medium_retry, transcribe_audio
+from tools.transcript import build_initial_prompt, fill_gaps, needs_medium_retry, transcribe_audio
 
 
 def _load_json(path: Path):
@@ -200,20 +200,28 @@ def _pass2_window_transcript(
     audio_path = work_dir / f"window_{index:02d}.wav"
     try:
         _extract_window_audio(window, audio_path)
-        prompt = build_initial_prompt(meta_dict)
-        result = _call_transcribe(
-            audio_path,
-            model_size="medium.en",
-            language="en",
-            beam_size=5,
-            vad_filter=True,
-            condition_on_previous_text=False,
-            initial_prompt=prompt,
-        )
-        if isinstance(result, dict) and (result.get("segments") or []):
+        # No silence filter: it removes speech that has game sound under it. The prompt
+        # gives correct names but hides some lines, so a pass without it fills the gaps.
+        passes = [
+            _call_transcribe(
+                audio_path,
+                model_size="medium.en",
+                language="en",
+                beam_size=5,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                initial_prompt=prompt,
+            )
+            for prompt in (build_initial_prompt(meta_dict), None)
+        ]
+        result = fill_gaps(*passes)
+        if result["segments"]:
             return result
     except Exception as exc:
-        print(f"pass-2 STT warning: medium.en failed ({exc}); falling back to Pass-1 transcript.", file=sys.stderr)
+        print(
+            f"pass-2 STT warning: medium.en failed ({exc}); falling back to Pass-1 transcript.",
+            file=sys.stderr,
+        )
     return None
 
 

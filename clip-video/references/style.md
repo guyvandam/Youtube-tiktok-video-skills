@@ -68,4 +68,4 @@ Extract the cover from a clean, layout-cropped frame without burned-in title or 
 
 ## Export
 
-Export `1080×1920` 60 fps. Upscale or convert fps if needed.
+Export `1080×1920` 60 fps at -14 LUFS. Upscale or convert fps if needed.

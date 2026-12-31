@@ -329,3 +329,19 @@ def test_export_vertical_renders_source_credit_when_provided(tmp_path):
             ):
                 diff_pixels += 1
     assert diff_pixels > 80
+
+
+def test_quiet_source_is_exported_at_platform_loudness(tmp_path):
+    src, dest = tmp_path / "quiet.mp4", tmp_path / "clip.mp4"
+    subprocess.check_call([
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=blue:s=640x360:d=6:r=30",
+        "-f", "lavfi", "-i", "sine=f=440:d=6,volume=-30dB",
+        "-shortest", str(src),
+    ])
+    export_vertical(src, dest, "gameplay_crop", "", [])
+    log = subprocess.run(
+        ["ffmpeg", "-i", str(dest), "-vn", "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True
+    ).stderr
+    loudness = float(log.rsplit("I:", 1)[1].split("LUFS")[0])
+    assert -16.5 < loudness < -12

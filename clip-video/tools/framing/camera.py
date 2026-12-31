@@ -28,6 +28,8 @@ INNERMOST_SHARE = 0.8
 MIN_RESCALE = 1.08
 CLEAR_BORDER = 0.6
 SAME_ROOM = 0.4
+# Borders plus room, each at most 1. A hand in front of the face hides the room, not the borders.
+CLEAR_FIT = 1.0
 SAME_RECT_IOU = 0.95
 FULL_CAMERA_FACE_H = 0.22
 # A shorter shot without evidence keeps the camera of the shot next to it.
@@ -271,12 +273,15 @@ def find_cameras(shots: list[Shot]) -> list[CameraView | None]:
             if i in known:
                 views[i] = CameraView(usual, _face_in(faces[i], usual)[0])
                 continue
-            # Weak borders: the camera is where the room is.
-            rescaled = _at_other_scale(usual, usual_face, faces[i], finders[i])
-            places = [CameraView(usual, _face_in(faces[i], usual)[0]), *([rescaled] if rescaled else [])]
+            # Unclear shot: the camera is where the borders and the room fit best together.
+            places = [CameraView(usual, _face_in(faces[i], usual)[0])]
+            if rescaled := _at_other_scale(usual, usual_face, faces[i], finders[i]):
+                places.append(rescaled)
             alike = [max(_similarity(_room(shot, view.rect), room) for room in rooms) for view in places]
-            if max(alike) >= SAME_ROOM:
-                views[i] = places[int(np.argmax(alike))]
+            fit = [room + finders[i].score(view.rect) for room, view in zip(alike, places)]
+            best = int(np.argmax(fit))
+            if alike[best] >= SAME_ROOM or fit[best] >= CLEAR_FIT:
+                views[i] = places[best]
     views = [view or _full_frame_view(*shot) for view, *shot in zip(views, faces, finders)]
     return _snap(_fill_gaps(shots, views))
 
@@ -319,12 +324,15 @@ def _at_other_scale(usual: Rect, usual_face: Rect | None, faces, finder: BorderF
     """The camera, when the editor changed the picture scale in this shot."""
     places = _rescaled(usual, Rect(0, 0, finder.w, finder.h))
     score, rect = max(((finder.score(p), p) for p in places), key=lambda item: item[0], default=(0.0, usual))
-    face, share = _face_in(faces, rect)
-    if score < CLEAR_BORDER or face is None or usual_face is None or share < 0.5:
+    if score < CLEAR_BORDER:
         return None
-    # The streamer's face scales with the camera. A face in a game or on a poster does not.
-    growth = (face.h / usual_face.h) / (rect.h / usual.h)
-    return CameraView(rect, face) if 0.55 < growth < 1.6 else None
+    face, _ = _face_in(faces, rect)
+    if face and usual_face:
+        # The streamer's face scales with the camera. A face in a game or on a poster does not.
+        growth = (face.h / usual_face.h) / (rect.h / usual.h)
+        if not 0.55 < growth < 1.6:
+            return None
+    return CameraView(rect, face)
 
 
 def _full_frame_view(faces, finder: BorderFinder) -> CameraView | None:

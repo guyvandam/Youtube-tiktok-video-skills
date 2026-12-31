@@ -132,6 +132,13 @@ def test_export_vertical_hook_title_works_on_gameplay_stack(tmp_path, corner_pla
     assert _count_white_pixels(raw_late, 360, 645) < 500
 
 
+def test_stars_around_two_words_emphasize_both(tmp_path):
+    pair, single = tmp_path / "pair.png", tmp_path / "single.png"
+    render_hook_card("he gave it *full access* now", pair)
+    render_hook_card("he gave it *full* *access* now", single)
+    assert pair.read_bytes() == single.read_bytes()
+
+
 def test_render_hook_card_wraps_oversized_unbreakable_token_inside_card(tmp_path):
     out = tmp_path / "long_token.png"
     path, w, h = render_hook_card(

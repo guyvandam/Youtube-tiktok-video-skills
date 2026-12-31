@@ -10,7 +10,9 @@ import numpy as np
 SAMPLE_FPS = 4
 SAMPLE_WIDTH = 960
 CUT_SIZE = (96, 54)
+CUT_AREAS = (3, 3)
 CUT_MIN_CHANGE = 5.0
+AREA_MIN_CHANGE = 12.0
 CUT_RATIO = 4.0
 MIN_SHOT_S = 0.3
 
@@ -67,25 +69,41 @@ def _decode(path: Path, fps: float, width: int, height: int, pix_fmt: str):
         raise RuntimeError(f"ffmpeg could not decode {path}")
 
 
-def find_cuts(changes: np.ndarray, fps: float) -> list[float]:
-    """Times where one frame changes much more than the frames around it.
+def _jumps(changes: np.ndarray, fps: float, min_change: float) -> np.ndarray:
+    """How far each change stands out from the changes around it. 0: it does not.
 
-    ``changes[i]`` is the mean absolute difference between frame i and i+1.
-    Fast gameplay keeps the level high for many frames, so it is not a cut.
+    Fast gameplay keeps the level high for many frames, so it is not a jump.
     """
     reach = max(2, round(fps / 4))
+    jumps = np.zeros(len(changes))
+    for i, change in enumerate(changes):
+        if change < min_change:
+            continue
+        around = np.concatenate([changes[max(0, i - reach) : i], changes[i + 1 : i + 1 + reach]])
+        level = float(np.median(around)) if around.size else 0.0
+        if change >= CUT_RATIO * level:
+            jumps[i] = change
+    return jumps
+
+
+def find_cuts(frames: np.ndarray, fps: float) -> list[float]:
+    """Times of hard cuts, from small gray frames.
+
+    The full picture shows most cuts. While a game camera turns fast it hides them,
+    but the calm webcam area still shows an editor punch-in. So each area counts too.
+    """
+    steps = np.abs(np.diff(frames.astype(np.int16), axis=0))
+    jumps = _jumps(steps.mean(axis=(1, 2)), fps, CUT_MIN_CHANGE)
+    for rows in np.array_split(steps, CUT_AREAS[0], axis=1):
+        for area in np.array_split(rows, CUT_AREAS[1], axis=2):
+            jumps = np.maximum(jumps, _jumps(area.mean(axis=(1, 2)), fps, AREA_MIN_CHANGE))
     gap = round(fps * MIN_SHOT_S)
     cuts: list[int] = []
-    for i, change in enumerate(changes):
-        around = np.concatenate([changes[max(0, i - reach):i], changes[i + 1:i + 1 + reach]])
-        level = float(np.median(around)) if around.size else 0.0
-        if change < CUT_MIN_CHANGE or change < CUT_RATIO * level:
-            continue
-        if cuts and i - cuts[-1] < gap:
-            if change > changes[cuts[-1]]:
-                cuts[-1] = i
-            continue
-        cuts.append(i)
+    for i in np.flatnonzero(jumps):
+        if not cuts or i - cuts[-1] >= gap:
+            cuts.append(int(i))
+        elif jumps[i] > jumps[cuts[-1]]:
+            cuts[-1] = int(i)
     # A little before the new picture. At 0.5 a 30 fps source would leak one old
     # frame into the new segment after the conversion to 60 fps.
     return [(i + 0.75) / fps for i in cuts]
@@ -93,9 +111,8 @@ def find_cuts(changes: np.ndarray, fps: float) -> list[float]:
 
 def load_clip(path: Path) -> Clip:
     width, height, fps, duration = _probe(path)
-    small = np.stack(list(_decode(path, fps, *CUT_SIZE, "gray"))).astype(np.int16)
-    changes = np.abs(np.diff(small, axis=0)).mean(axis=(1, 2))
-    edges = [0.0, *find_cuts(changes, fps), duration]
+    small = np.stack(list(_decode(path, fps, *CUT_SIZE, "gray")))
+    edges = [0.0, *find_cuts(small, fps), duration]
     shots = [Shot(a, b, []) for a, b in zip(edges, edges[1:]) if b > a]
 
     sample_h = round(SAMPLE_WIDTH * height / width / 2) * 2

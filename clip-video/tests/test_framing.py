@@ -55,13 +55,24 @@ def assert_near(rect: Rect, expected: Rect, tolerance: float = 4):
 # --- cuts
 
 
+def noise_frames(count: int, level: int) -> np.ndarray:
+    return np.random.default_rng(1).integers(100 - level, 101 + level, (count, 54, 96), dtype=np.uint8)
+
+
 def test_cut_is_a_single_jump_not_fast_motion():
-    changes = np.full(300, 0.5)
-    changes[100] = 30
-    changes[200:260] = 25
-    cuts = find_cuts(changes, 60)
+    frames = noise_frames(300, 1)
+    frames[101:] += 60
+    frames[200:260] = noise_frames(60, 90)
+    cuts = find_cuts(frames, 60)
     assert cuts[0] == pytest.approx(100.75 / 60)
-    assert not [t for t in cuts if 3.5 < t < 4.2]
+    assert not [t for t in cuts if 202 / 60 < t < 258 / 60]
+
+
+def test_cut_in_the_calm_webcam_area_shows_during_fast_game_motion():
+    frames = noise_frames(200, 90)
+    frames[:, :18, :32] = 40
+    frames[120:, :18, :32] = 90
+    assert find_cuts(frames, 60) == [pytest.approx(119.75 / 60)]
 
 
 # --- camera
@@ -104,6 +115,20 @@ def test_punch_in_scales_the_camera(faces, zoomed_until):
     ])
     assert_near(normal.rect, CAMERA)
     assert_near(zoomed.rect, CAMERA.scaled(1.7, 1.7), 8)
+
+
+def test_punch_in_holds_while_a_hand_hides_the_face(faces):
+    faces[0.0] = [FACE]
+    faces[5.0] = [FACE.scaled(1.7, 1.7)]
+    covered = punch_in(screen_picture(), 1.7)
+    covered[60:290, 60:330] = 150
+    shots = [
+        shot(lambda i: screen_picture(seed=i)),
+        shot(lambda i: punch_in(screen_picture(seed=i), 1.7), 5.0, 8.0),
+        shot(lambda i: covered, 8.0, 9.0),
+    ]
+    _, zoomed, hidden = find_cameras(shots)
+    assert_near(hidden.rect, zoomed.rect)
 
 
 def test_large_game_face_does_not_replace_the_streamer(faces):

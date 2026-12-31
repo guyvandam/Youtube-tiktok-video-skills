@@ -245,6 +245,9 @@ def transcribe_audio(
     segments, info = model.transcribe(str(audio_path), word_timestamps=True, **filtered)
     packed = []
     for segment in segments:
+        # Whisper invents a word in silence ("You", "Bye."): unlikely speech, low confidence.
+        if getattr(segment, "no_speech_prob", 0.0) > 0.6 and getattr(segment, "avg_logprob", 0.0) < -0.7:
+            continue
         words = []
         for word in getattr(segment, "words", None) or []:
             words.append({
@@ -281,3 +284,25 @@ def transcript_signals(transcript: dict) -> list[dict]:
 def needs_medium_retry(text: str) -> bool:
     letters = sum(1 for ch in str(text or "").strip() if ch.isalpha())
     return letters < 3
+
+
+def fill_gaps(base: dict, other: dict, min_gap_s: float = 1.2) -> dict:
+    """``base`` plus the speech of ``other`` in every stretch where ``base`` has no words.
+
+    Over game sound one pass often misses a spoken line that another pass hears.
+    """
+    base_words = [word for segment in base["segments"] for word in segment["words"]]
+    edges = [0.0, *(edge for word in base_words for edge in (word["start"], word["end"])), float("inf")]
+    gaps = [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b - a >= min_gap_s]
+    filled = list(base["segments"])
+    for segment in other["segments"]:
+        for start, end in gaps:
+            words = [w for w in segment["words"] if start <= w["start"] and w["end"] <= end + 0.1]
+            if words:
+                filled.append({
+                    "start": words[0]["start"],
+                    "end": words[-1]["end"],
+                    "text": " ".join(w["word"] for w in words),
+                    "words": words,
+                })
+    return {**base, "segments": sorted(filled, key=lambda segment: segment["start"])}

@@ -180,7 +180,9 @@ def render_hook_card(
     emphasis on power/ALL-CAPS/*starred* words, larger color emojis, and a subtle playful tilt.
     ``style="classic"`` renders a clean uniform bold sans-serif pill.
     """
-    clean = " ".join(str(text or "").strip().split())
+    # "*full access*" emphasizes both words: every word gets its own stars.
+    text = re.sub(r"\*([^*]+)\*", lambda m: " ".join(f"*{w}*" for w in m[1].split()), str(text or ""))
+    clean = " ".join(text.split())
     if not clean:
         raise ValueError("Hook title text cannot be empty.")
     eff_style = "classic" if str(style or "").lower() == "classic" else "absurd"

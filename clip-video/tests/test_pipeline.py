@@ -455,7 +455,7 @@ def test_finish_keep_always_runs_pass2_medium_en_and_reports_coherence_warnings(
         captured["model_size"] = model_size
         captured["language"] = language
         captured["beam_size"] = beam_size
-        captured["initial_prompt"] = initial_prompt
+        captured.setdefault("prompts", []).append(initial_prompt)
         return {
             "language": "en",
             "segments": [{
@@ -498,6 +498,7 @@ def test_finish_keep_always_runs_pass2_medium_en_and_reports_coherence_warnings(
     assert captured["model_size"] == "medium.en"
     assert captured["language"] == "en"
     assert captured["beam_size"] == 5
-    assert "xQc" in str(captured["initial_prompt"])
+    with_names, without = captured["prompts"]
+    assert "xQc" in with_names and without is None
     assert result["coherence_warnings"]
     assert "42.2s" in result["coherence_warnings"][0]

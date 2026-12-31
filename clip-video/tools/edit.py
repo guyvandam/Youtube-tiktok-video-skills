@@ -11,6 +11,8 @@ from tools.framing import FramingPlan, build_plan, plan_filter, segment_filter
 from tools.hook_card import render_hook_card
 
 CHAT_CROP_FRACTION = 0.12
+# TikTok and YouTube play at about -14 LUFS. A quiet stream loses the viewer before the hook.
+LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000"
 TITLE_FONT = fonts.IMPACT
 TITLE_SIZE = 76
 TITLE_COLOR = "0xF4EFE4"
@@ -307,7 +309,7 @@ def export_vertical(
                 "ffmpeg", "-y", *inputs,
                 "-filter_complex", graph,
                 "-map", "[outv]", "-map", "0:a?",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-af", LOUDNESS, "-c:a", "aac",
                 str(dest.resolve()),
             ],
             cwd=str(dest.parent.resolve()),
