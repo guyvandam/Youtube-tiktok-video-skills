@@ -14,7 +14,7 @@ from tools.cut import cut_segments_with_fallback, cut_window_with_fallback, pars
 from tools.edit import export_vertical
 from tools.ingest import download_audio, download_proxy, fetch_metadata, fetch_optional_signals
 from tools.naming import next_output_dir
-from tools.package import cleanup_work, publish_analysis, write_zero_clip_run
+from tools.package import add_to_hub, cleanup_work, publish_analysis, write_zero_clip_run
 from tools.paths import ensure_runtime_dirs, work_root
 from tools.scan import run_scan
 from tools.validate import ClipStop
@@ -87,6 +87,7 @@ def main() -> None:
     )
     parser.add_argument("--kept-count", type=int, default=None)
     parser.add_argument("--reason")
+    parser.add_argument("--hub", help="With --stage finish: folder that gets one subfolder per kept clip.")
     parser.add_argument("--cookies", help="Optional path to Netscape cookies.txt for yt-dlp.")
     args = parser.parse_args()
     started = time.perf_counter()
@@ -200,6 +201,9 @@ def _run(args) -> None:
             if args.kept_count is None:
                 raise SystemExit("Pass --kept-count.")
             print(finish_run(work_dir, output_dir, kept_count=args.kept_count, reason=args.reason))
+            if args.hub:
+                for folder in add_to_hub(output_dir, Path(args.hub)):
+                    print(folder)
     except ClipStop as exc:
         raise SystemExit(exc.message)
     except ValueError as exc:

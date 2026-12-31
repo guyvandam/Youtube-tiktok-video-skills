@@ -1,9 +1,12 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from tools.validate import ClipStop
 from tools.ytdlp import build_ytdlp_cmd, run_ytdlp
+
+SECTION_ATTEMPTS = 3
 
 
 def _default_runner(args, dest=None):
@@ -114,8 +117,12 @@ def download_window(url: str, start: float, end: float, dest: Path, runner=None)
         _ytdlp(
             "--download-sections",
             f"*{start}-{end}",
+            # Without this the cut starts at the keyframe before, and every caption is late.
+            "--force-keyframes-at-cuts",
             "-f",
-            "bv*[height<=1080][fps<=60]+ba/b",
+            "bv*[height<=1080][fps<=60][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080][fps<=60]+ba/b",
+            "--merge-output-format",
+            "mp4",
             "-o",
             str(dest),
             url,
@@ -131,16 +138,19 @@ def cut_window_with_fallback(url: str, start: float, end: float, dest: Path, wor
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     runner = runner or _default_runner
-    try:
-        download_window(url, start, end, dest, runner=runner)
-        if window_is_usable(dest, start, end):
-            return dest
-    except ClipStop:
-        raise
-    except Exception:
-        pass
-    if dest.exists():
-        dest.unlink()
+    # YouTube drops a section download now and then. A retry takes seconds, and the
+    # fallback below downloads the full source.
+    for _ in range(SECTION_ATTEMPTS):
+        try:
+            download_window(url, start, end, dest, runner=runner)
+            if window_is_usable(dest, start, end):
+                return dest
+        except ClipStop:
+            raise
+        except Exception as exc:
+            print(f"cut warning: section download failed ({exc})", file=sys.stderr)
+        for leftover in dest.parent.glob(dest.stem + ".*"):
+            leftover.unlink()
     high = work_dir / "source_high.mp4"
     try:
         runner(

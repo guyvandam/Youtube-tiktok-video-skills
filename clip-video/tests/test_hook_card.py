@@ -99,7 +99,7 @@ def test_export_vertical_hook_title_visible_then_disappears(tmp_path):
     assert _count_white_pixels(raw_late, 340, 660) < 500
 
 
-def test_export_vertical_hook_title_works_on_gameplay_stack(tmp_path):
+def test_export_vertical_hook_title_works_on_gameplay_stack(tmp_path, corner_plan):
     src = tmp_path / "stack_src.mp4"
     dest = tmp_path / "clip_stack_hook.mp4"
     subprocess.check_call(
@@ -120,8 +120,7 @@ def test_export_vertical_hook_title_works_on_gameplay_stack(tmp_path):
         "gameplay_stack",
         "",
         [{"start": 0.2, "end": 1.2, "text": "LOCK IN"}],
-        facecam={"x": 0.0, "y": 0.0, "w": 0.25, "h": 0.34},
-        keep_chat=True,
+        plan=corner_plan,
         source_credit="YOUTUBE.COM/@XQC",
         hook_title="xQc started vibe coding with two PCs 😭",
         hook_duration=1.8,
@@ -152,7 +151,7 @@ def test_render_hook_card_wraps_oversized_unbreakable_token_inside_card(tmp_path
     assert dark_edge_pixels == 0
 
 
-def test_export_vertical_both_title_and_hook_title_on_gameplay_stack(tmp_path):
+def test_export_vertical_both_title_and_hook_title_on_gameplay_stack(tmp_path, corner_plan):
     src = tmp_path / "both_src.mp4"
     dest = tmp_path / "both_out.mp4"
     subprocess.check_call(
@@ -173,8 +172,7 @@ def test_export_vertical_both_title_and_hook_title_on_gameplay_stack(tmp_path):
         "gameplay_stack",
         "VOICE CODING",
         [{"start": 0.2, "end": 1.2, "text": "CHEESE WHEEL"}],
-        facecam={"x": 0.0, "y": 0.0, "w": 0.25, "h": 0.34},
-        keep_chat=True,
+        plan=corner_plan,
         source_credit="YOUTUBE.COM/@XQC",
         hook_title="xQc tried voice-prompting AI and lost it 😭",
         hook_duration=1.5,

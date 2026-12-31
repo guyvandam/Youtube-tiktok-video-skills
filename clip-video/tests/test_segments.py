@@ -175,6 +175,8 @@ def test_finish_keep_supports_multi_segment_and_hook_title(tmp_path, monkeypatch
             "youtube_description": "xQc tries voice-prompting AI live on stream.\n#shorts #xqc #ai",
             "hashtags": "#xqc #ai #vibecoding #shorts",
             "why": "Excised mid-clip TTS troll interruption for one clean arc.",
+            "youtube_title_alt": "Another angle",
+            "pinned_comment": "Which side are you on?",
         },
         "AI RAGE",
         [],

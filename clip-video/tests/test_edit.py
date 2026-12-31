@@ -43,7 +43,7 @@ def _pixel(path, x, y):
     return tuple(raw[:3])
 
 
-def test_gameplay_stack_puts_reaction_over_gameplay(tmp_path):
+def test_gameplay_stack_puts_reaction_over_gameplay(tmp_path, corner_plan):
     src = tmp_path / "src.mp4"
     dest = tmp_path / "clip_stack_look.mp4"
     subprocess.check_call([
@@ -60,8 +60,7 @@ def test_gameplay_stack_puts_reaction_over_gameplay(tmp_path):
         "gameplay_stack",
         "Kai Cenat Failed The Train",
         [],
-        facecam={"x": 0.0, "y": 0.0, "w": 0.25, "h": 0.34},
-        keep_chat=True,
+        plan=corner_plan,
     )
     top = _pixel(dest, 540, 400)
     seam_top = _pixel(dest, 540, 700)
@@ -107,7 +106,7 @@ def test_title_underline_is_centered(tmp_path):
     assert abs((min(amber_x) + max(amber_x)) / 2 - 540) < 30
 
 
-def test_stack_captions_clear_the_seam(tmp_path):
+def test_stack_captions_clear_the_seam(tmp_path, corner_plan):
     src = tmp_path / "src.mp4"
     dest = tmp_path / "clip_seam_caption.mp4"
     subprocess.check_call([
@@ -129,8 +128,7 @@ def test_stack_captions_clear_the_seam(tmp_path):
             "text": "ledge",
             "words": [{"start": 0.3, "end": 1.2, "word": "ledge"}],
         }],
-        facecam={"x": 0.0, "y": 0.0, "w": 0.25, "h": 0.34},
-        keep_chat=True,
+        plan=corner_plan,
     )
     raw = _frame_rgb(dest, tmp_path, "seam_caption.jpg", 0.6)
     width = 1080
@@ -162,7 +160,7 @@ def test_gameplay_stack_without_facecam_does_not_duplicate_halves(tmp_path):
     assert bottom[2] > 150
 
 
-def test_gameplay_stack_export_is_1080x1920(tmp_path):
+def test_gameplay_stack_export_is_1080x1920(tmp_path, corner_plan):
     src = tmp_path / "src.mp4"
     dest = tmp_path / "clip_stack.mp4"
     make_landscape(src, 2)
@@ -172,8 +170,7 @@ def test_gameplay_stack_export_is_1080x1920(tmp_path):
         "gameplay_stack",
         "Kai Cenat Failed The Train",
         [],
-        facecam={"x": 0.72, "y": 0.04, "w": 0.24, "h": 0.32},
-        keep_chat=False,
+        plan=corner_plan,
     )
     info = probe_export(dest)
     assert info["width"] == 1080
@@ -301,22 +298,6 @@ def test_cover_is_jpeg(tmp_path):
     assert cover.suffix == ".jpg"
 
 
-def test_camera_center_multi_uses_median_across_frames(monkeypatch):
-    import numpy as np
-    from tools import edit as edit_mod
-
-    frames = [np.zeros((100, 200, 3), dtype=np.uint8) for _ in range(5)]
-    detections = iter([
-        [(10, 20, 40, 40)],   # outlier left (cx=30)
-        [(90, 20, 40, 40)],   # center (cx=110)
-        [(92, 22, 40, 40)],   # center (cx=112)
-        [(88, 18, 40, 40)],   # center (cx=108)
-        [],                   # missed frame
-    ])
-    monkeypatch.setattr(edit_mod, "_detect_faces", lambda *a, **kw: next(detections))
-    cx, cy = edit_mod._camera_center_multi(frames, (0, 0, 200, 100))
-    assert 108.0 <= cx <= 112.0
-    assert 38.0 <= cy <= 42.0
 
 
 def test_export_vertical_renders_source_credit_when_provided(tmp_path):

@@ -19,7 +19,8 @@ winget install DenoLand.Deno
 
 ### macOS
 ```bash
-brew install ffmpeg deno
+brew install ffmpeg-full deno   # plain ffmpeg has no libass and no drawtext
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 ```
 
 ### Linux (Debian/Ubuntu)
@@ -47,14 +48,19 @@ On macOS/Linux, activate with `source .venv/bin/activate`.
 
 ## 3. Bundled Face-Detection Model
 
-The YuNet ONNX model (`models/face_detection_yunet_2023mar.onnx`) is bundled inside this folder and loaded relative to the skill root—no extra download is needed.
+The YuNet ONNX model (`models/face_detection_yunet_2023mar.onnx`) is bundled inside this folder and loaded relative to the skill root-no extra download is needed.
 
-## 4. Fonts (Windows)
+## 4. Fonts
 
-The default styling targets standard Windows fonts under `C:\Windows\Fonts\`:
-- `impact.ttf` (captions, cover words, optional top title)
-- `segoeuib.ttf`, `seguibl.ttf`, `arialbd.ttf`, `ariblk.ttf` (hook card banner)
-- `seguiemj.ttf` (native color emoji rendering in hook card banner)
+`tools/fonts.py` finds the installed fonts:
+
+| Text | Windows | macOS |
+| --- | --- | --- |
+| Captions, cover words, top title, hook emphasis | Impact | Impact |
+| Hook card | Segoe UI Black | Arial Black |
+| Emoji | Segoe UI Emoji | Apple Color Emoji |
+
+On Linux, install Impact (`ttf-mscorefonts-installer`) and `fonts-noto-color-emoji`.
 
 ## 5. YouTube Cookies (Optional / When Required)
 
