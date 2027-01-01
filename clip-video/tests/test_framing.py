@@ -63,7 +63,7 @@ def test_cut_is_a_single_jump_not_fast_motion():
     frames = noise_frames(300, 1)
     frames[101:] += 60
     frames[200:260] = noise_frames(60, 90)
-    cuts = find_cuts(frames, 60)
+    cuts = [time for time, _ in find_cuts(frames, 60)]
     assert cuts[0] == pytest.approx(100.75 / 60)
     assert not [t for t in cuts if 202 / 60 < t < 258 / 60]
 
@@ -72,7 +72,15 @@ def test_cut_in_the_calm_webcam_area_shows_during_fast_game_motion():
     frames = noise_frames(200, 90)
     frames[:, :18, :32] = 40
     frames[120:, :18, :32] = 90
-    assert find_cuts(frames, 60) == [pytest.approx(119.75 / 60)]
+    assert [time for time, _ in find_cuts(frames, 60)] == [pytest.approx(119.75 / 60)]
+
+
+def test_a_short_shot_joins_the_zoom_and_not_the_picture_before_it():
+    from tools.framing.media import _absorb_unsampled
+
+    before, short, zoom = Shot(0, 58.16, ["a"]), Shot(58.16, 58.61, []), Shot(58.61, 61.7, ["b"])
+    joined = _absorb_unsampled([before, short, zoom], [22.9, 4.8])
+    assert [(shot.start, shot.end) for shot in joined] == [(0, 58.16), (58.16, 61.7)]
 
 
 # --- camera
@@ -129,6 +137,42 @@ def test_punch_in_holds_while_a_hand_hides_the_face(faces):
     ]
     _, zoomed, hidden = find_cameras(shots)
     assert_near(hidden.rect, zoomed.rect)
+
+
+def test_punch_in_is_found_while_hands_make_the_face_small(faces):
+    faces[0.0] = [FACE]
+    faces[5.0] = [Rect(FACE.x * 1.7, FACE.y * 1.7, FACE.w, FACE.h * 0.9)]
+    shots = [
+        shot(lambda i: screen_picture(seed=i)),
+        shot(lambda i: punch_in(screen_picture(seed=i), 1.7), 5.0, 6.0),
+    ]
+    _, view = find_cameras(shots)
+    assert_near(view.rect, CAMERA.scaled(1.7, 1.7), 8)
+
+
+def test_dark_punch_in_with_weak_borders_is_found_by_the_room(faces):
+    faces[0.0] = [FACE]
+    faces[5.0] = [FACE.scaled(1.7, 1.7)]
+    zoomed = punch_in(screen_picture(chat=False), 1.7)
+    zoomed[:180, 372:376] = zoomed[:180, 368:372]
+    zoomed[:180, 376:380] = zoomed[:180, 368:372]
+    shots = [shot(lambda i: screen_picture(seed=i)), shot(lambda i: zoomed, 5.0, 6.0)]
+    _, view = find_cameras(shots)
+    assert_near(view.rect, CAMERA.scaled(1.7, 1.7), 12)
+
+
+def test_hidden_border_uses_a_place_that_another_shot_proves(faces):
+    faces[0.0] = [FACE]
+    faces[5.0] = [FACE.scaled(1.7, 1.7)]
+    faces[7.0] = [Rect(560, 200, 130, 170)]
+    faded = cv2.GaussianBlur(punch_in(screen_picture(chat=False), 1.7), (61, 61), 0)
+    shots = [
+        shot(lambda i: screen_picture(seed=i)),
+        shot(lambda i: punch_in(screen_picture(seed=i), 1.7), 5.0, 7.0),
+        shot(lambda i: faded, 7.0, 8.0),
+    ]
+    _, zoomed, hidden = find_cameras(shots)
+    assert hidden.rect == zoomed.rect
 
 
 def test_large_game_face_does_not_replace_the_streamer(faces):

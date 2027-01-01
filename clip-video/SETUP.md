@@ -15,6 +15,7 @@ Install the following CLI tools and ensure they are on `PATH`:
 ```powershell
 winget install Gyan.FFmpeg
 winget install DenoLand.Deno
+# Open a new terminal after this, so that Windows finds both programs.
 ```
 
 ### macOS
@@ -43,8 +44,9 @@ pip install -r requirements.txt
 
 On macOS/Linux, activate with `source .venv/bin/activate`.
 
-### Optional GPU Acceleration
-`faster-whisper` uses CUDA automatically if a compatible GPU + PyTorch/cuDNN runtime is available, and falls back to CPU otherwise.
+### Graphics chip (optional)
+
+The skill uses an NVIDIA (CUDA) graphics chip when it finds one. Without it, speech recognition runs on the processor with the same models and the same quality, only slower.
 
 ## 3. Bundled Face-Detection Model
 

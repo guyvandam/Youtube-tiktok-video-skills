@@ -6,7 +6,7 @@ from pathlib import Path
 
 from tools import fonts
 from tools.audio_energy import annotate_scream_captions
-from tools.captions import CAPTION_FONT, FILL_CAPTION_Y, STACK_CAPTION_Y, write_ass_captions
+from tools.captions import FILL_CAPTION_Y, STACK_CAPTION_Y, write_ass_captions
 from tools.framing import FramingPlan, build_plan, plan_filter, segment_filter
 from tools.hook_card import render_hook_card
 
@@ -17,19 +17,6 @@ TITLE_FONT = fonts.IMPACT
 TITLE_SIZE = 76
 TITLE_COLOR = "0xF4EFE4"
 AMBER = "0xF0B429"
-
-
-def _escape_drawtext(text: str) -> str:
-    return (
-        text.replace("\\", "\\\\")
-        .replace(":", "\\:")
-        .replace("'", "\\'")
-        .replace("%", "\\%")
-    )
-
-
-def _filter_path(path: Path) -> str:
-    return str(Path(path).resolve()).replace("\\", "/").replace(":", "\\\\:")
 
 
 def _write_drawtext_file(path: Path, text: str) -> Path:
@@ -243,7 +230,13 @@ def export_vertical(
     _validate_caption_timestamps(caption_lines, _video_duration(src))
     layout, plan = resolve_layout(src, layout, plan)
     graph = plan_filter(plan) if plan else f"[0:v]{_fill_filter(src, layout, facecam, keep_chat)}[stacked]"
-    font = str(TITLE_FONT).replace("\\", "/").replace(":", "\\\\:")
+    # ffmpeg runs in the output folder and gets only short names: a folder name with an
+    # apostrophe, a colon or a space would break the filter text.
+    font_dir = dest.with_name(dest.stem + "_fonts")
+    font_dir.mkdir(exist_ok=True)
+    # copyfile, not copy2: macOS protects its system fonts, and copy2 copies the protection.
+    shutil.copyfile(TITLE_FONT, font_dir / TITLE_FONT.name)
+    font = f"{font_dir.name}/{TITLE_FONT.name}"
     title_text = str(title or "").strip()
     hook_text = str(hook_title or "").strip()
     hook_dur = max(1.0, min(10.0, float(hook_duration or 5.0)))
@@ -263,7 +256,7 @@ def export_vertical(
         underline_w = max(120, min(int(title_w * 0.42), 220))
         underline_y = int(title_y + title_h + 16)
         post_filters.extend([
-            f"drawtext=fontfile={font}:textfile={_filter_path(title_file)}:x=(w-text_w)/2:y={title_y}:fontsize={title_size}:fontcolor={TITLE_COLOR}:borderw=5:bordercolor=black",
+            f"drawtext=expansion=none:fontfile={font}:textfile={title_file.name}:x=(w-text_w)/2:y={title_y}:fontsize={title_size}:fontcolor={TITLE_COLOR}:borderw=5:bordercolor=black",
             f"drawbox=x=(iw-{underline_w})/2:y={underline_y}:w={underline_w}:h=6:color={AMBER}:t=fill",
         ])
 
@@ -272,11 +265,10 @@ def export_vertical(
         credit_file = _write_drawtext_file(dest.with_name(dest.stem + "_credit.txt"), credit_text.upper())
         credit_y = (underline_y + 14) if title_text else (36 if layout == "gameplay_stack" else 64)
         post_filters.append(
-            f"drawtext=fontfile={font}:textfile={_filter_path(credit_file)}:x=(w-text_w)/2:y={credit_y}:fontsize=24:fontcolor={TITLE_COLOR}@0.78:borderw=2:bordercolor=black@0.78"
+            f"drawtext=expansion=none:fontfile={font}:textfile={credit_file.name}:x=(w-text_w)/2:y={credit_y}:fontsize=24:fontcolor={TITLE_COLOR}@0.78:borderw=2:bordercolor=black@0.78"
         )
 
     ass_path = dest.with_name(dest.stem + "_captions.ass")
-    font_dir = dest.with_name(dest.stem + "_fonts")
     sub_filter = ""
     if caption_lines:
         try:
@@ -287,9 +279,6 @@ def export_vertical(
             annotated_captions = caption_lines
         segment_modes = [{"start": s.start, "end": s.end, "mode": s.mode} for s in plan.segments] if plan else None
         write_ass_captions(ass_path, annotated_captions, layout=layout, segment_modes=segment_modes)
-        font_dir.mkdir(parents=True, exist_ok=True)
-        # copyfile, not copy2: macOS protects its system fonts, and copy2 copies the protection.
-        shutil.copyfile(CAPTION_FONT, font_dir / CAPTION_FONT.name)
         sub_filter = f"subtitles={ass_path.name}:fontsdir={font_dir.name}"
 
     hook_png = dest.with_name(dest.stem + "_hook.png")
@@ -309,7 +298,7 @@ def export_vertical(
                 "ffmpeg", "-y", *inputs,
                 "-filter_complex", graph,
                 "-map", "[outv]", "-map", "0:a?",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-af", LOUDNESS, "-c:a", "aac",
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "18", "-pix_fmt", "yuv420p", "-af", LOUDNESS, "-c:a", "aac",
                 str(dest.resolve()),
             ],
             cwd=str(dest.parent.resolve()),

@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tools.audio_energy import audio_peaks, detect_audio_silences
@@ -219,7 +220,7 @@ def _pass2_window_transcript(
             return result
     except Exception as exc:
         print(
-            f"pass-2 STT warning: medium.en failed ({exc}); falling back to Pass-1 transcript.",
+            f"pass-2 STT warning: speech recognition failed ({exc}); falling back to Pass-1 transcript.",
             file=sys.stderr,
         )
     return None
@@ -334,6 +335,16 @@ def start_run(url: str, override: str | None = None) -> dict:
     return result
 
 
+def _choose_framing(window: Path, layout: str, src_type: str):
+    plan = None
+    if not layout:
+        layout = choose_layout(src_type, has_facecam=True)
+        if layout == "gameplay_stack":
+            plan = build_plan(window)
+            layout = choose_layout(src_type, plan.is_split)
+    return resolve_layout(window, layout, plan)
+
+
 def finish_keep(
     work_dir,
     output_dir,
@@ -387,15 +398,11 @@ def finish_keep(
     meta = _load_json(work_dir / "meta.json")
     meta_dict = meta if isinstance(meta, dict) else {}
     src_type = _source_type(meta_dict)
-    plan = None
-    if not layout:
-        layout = choose_layout(src_type, has_facecam=True)
-        if layout == "gameplay_stack":
-            plan = build_plan(window)
-            layout = choose_layout(src_type, plan.is_split)
-    layout, plan = resolve_layout(window, layout, plan)
-    facecam = detect_facecam(detect_frame)
-    keep_chat = chat_box_readable(detect_frame)
+    with ThreadPoolExecutor() as pool:
+        speech_job = None if caption_lines else pool.submit(_pass2_window_transcript, work_dir, window, index, meta_dict)
+        layout, plan = _choose_framing(window, layout, src_type)
+        facecam = detect_facecam(detect_frame)
+        keep_chat = chat_box_readable(detect_frame)
 
     if caption_lines:
         if is_multi:
@@ -403,7 +410,7 @@ def finish_keep(
         else:
             lines = _clip_local_captions(list(caption_lines), start)
     else:
-        pass2_transcript = _pass2_window_transcript(work_dir, window, index, meta_dict=meta_dict)
+        pass2_transcript = speech_job.result()
         if isinstance(pass2_transcript, dict) and (pass2_transcript.get("segments") or []):
             lines = caption_lines_for_window(pass2_transcript, 0.0, max(total_dur, effective_dur))
         elif is_multi:

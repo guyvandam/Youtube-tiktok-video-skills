@@ -345,3 +345,16 @@ def test_quiet_source_is_exported_at_platform_loudness(tmp_path):
     ).stderr
     loudness = float(log.rsplit("I:", 1)[1].split("LUFS")[0])
     assert -16.5 < loudness < -12
+
+
+def test_export_works_in_a_folder_with_special_letters(tmp_path):
+    folder = tmp_path / "גיא's clips, 100% [new]"
+    folder.mkdir()
+    src, dest = folder / "src.mp4", folder / "clip_01.mp4"
+    make_landscape(src, 2)
+    line = {"start": 0.2, "end": 1.2, "text": "LOCK IN"}
+    export_vertical(
+        src, dest, "gameplay_crop", "It's 100% done", [line], source_credit="YOUTUBE.COM/@XQC", hook_title="he did *it* 😭"
+    )
+    assert probe_export(dest)["height"] == 1920
+    assert sorted(p.name for p in folder.iterdir()) == ["clip_01.mp4", "src.mp4"]

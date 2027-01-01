@@ -86,14 +86,15 @@ def _jumps(changes: np.ndarray, fps: float, min_change: float) -> np.ndarray:
     return jumps
 
 
-def find_cuts(frames: np.ndarray, fps: float) -> list[float]:
-    """Times of hard cuts, from small gray frames.
+def find_cuts(frames: np.ndarray, fps: float) -> list[tuple[float, float]]:
+    """Hard cuts as (time, change of the full picture), from small gray frames.
 
     The full picture shows most cuts. While a game camera turns fast it hides them,
     but the calm webcam area still shows an editor punch-in. So each area counts too.
     """
     steps = np.abs(np.diff(frames.astype(np.int16), axis=0))
-    jumps = _jumps(steps.mean(axis=(1, 2)), fps, CUT_MIN_CHANGE)
+    full = steps.mean(axis=(1, 2))
+    jumps = _jumps(full, fps, CUT_MIN_CHANGE)
     for rows in np.array_split(steps, CUT_AREAS[0], axis=1):
         for area in np.array_split(rows, CUT_AREAS[1], axis=2):
             jumps = np.maximum(jumps, _jumps(area.mean(axis=(1, 2)), fps, AREA_MIN_CHANGE))
@@ -106,14 +107,15 @@ def find_cuts(frames: np.ndarray, fps: float) -> list[float]:
             cuts[-1] = int(i)
     # A little before the new picture. At 0.5 a 30 fps source would leak one old
     # frame into the new segment after the conversion to 60 fps.
-    return [(i + 0.75) / fps for i in cuts]
+    return [((i + 0.75) / fps, float(full[i])) for i in cuts]
 
 
 def load_clip(path: Path) -> Clip:
     width, height, fps, duration = _probe(path)
     small = np.stack(list(_decode(path, fps, *CUT_SIZE, "gray")))
-    edges = [0.0, *find_cuts(small, fps), duration]
-    shots = [Shot(a, b, []) for a, b in zip(edges, edges[1:]) if b > a]
+    cuts = [cut for cut in find_cuts(small, fps) if cut[0] < duration]
+    edges = [0.0, *(time for time, _ in cuts), duration]
+    shots = [Shot(a, b, []) for a, b in zip(edges, edges[1:])]
 
     sample_h = round(SAMPLE_WIDTH * height / width / 2) * 2
     index = 0
@@ -127,17 +129,21 @@ def load_clip(path: Path) -> Clip:
         near_cut = t - shot.start < guard and index > 0 or shot.end - t < guard and index + 1 < len(shots)
         if not near_cut:
             shot.frames.append(frame)
-    return Clip(width, height, duration, _absorb_unsampled(shots))
+    return Clip(width, height, duration, _absorb_unsampled(shots, [change for _, change in cuts]))
 
 
-def _absorb_unsampled(shots: list[Shot]) -> list[Shot]:
-    kept: list[Shot] = []
-    for shot in shots:
-        if shot.frames or not kept:
-            kept.append(shot)
-        else:
-            kept[-1].end = shot.end
-    if len(kept) > 1 and not kept[0].frames:
-        kept[1].start = kept[0].start
-        kept.pop(0)
-    return kept
+def _absorb_unsampled(shots: list[Shot], changes: list[float]) -> list[Shot]:
+    """Join every shot without a sample to a neighbor, over the weaker of its two cuts.
+
+    A chat message right after an editor zoom makes such a short shot. It belongs to
+    the zoom, not to the picture before it. ``changes[i]`` is the cut after shot i.
+    """
+    shots, changes = list(shots), list(changes)
+    while len(shots) > 1 and (i := next((i for i, shot in enumerate(shots) if not shot.frames), None)) is not None:
+        before = changes[i - 1] if i > 0 else float("inf")
+        after = changes[i] if i < len(changes) else float("inf")
+        left = i - 1 if before <= after else i
+        joined = Shot(shots[left].start, shots[left + 1].end, shots[left].frames + shots[left + 1].frames)
+        shots[left : left + 2] = [joined]
+        del changes[left]
+    return shots

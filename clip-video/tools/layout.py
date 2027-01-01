@@ -22,11 +22,21 @@ def choose_layout(source_type: str, has_facecam: bool) -> str:
     return "edited_fill"
 
 
+def read_image(path: Path) -> np.ndarray | None:
+    """Like cv2.imread, and it also works in folders with non-English letters on Windows."""
+    try:
+        return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, cv2.error):
+        return None
+
+
 def detect_faces(image: np.ndarray, min_score: float = 0.52) -> list[tuple[int, int, int, int]]:
     """Faces as (x, y, w, h) pixels, from the bundled YuNet model."""
     global _DETECTOR
     if _DETECTOR is None:
-        _DETECTOR = cv2.FaceDetectorYN.create(str(YUNET_MODEL_PATH), "", (320, 320), 0.5, 0.3, 20)
+        # From memory: OpenCV on Windows cannot open a path with non-English letters.
+        model = np.fromfile(YUNET_MODEL_PATH, np.uint8)
+        _DETECTOR = cv2.FaceDetectorYN.create("onnx", model, np.empty(0, np.uint8), (320, 320), 0.5, 0.3, 20)
     height, width = image.shape[:2]
     _DETECTOR.setInputSize((width, height))
     _, rows = _DETECTOR.detect(image)
@@ -41,7 +51,7 @@ def detect_faces(image: np.ndarray, min_score: float = 0.52) -> list[tuple[int, 
 
 def detect_facecam(frame_path: Path) -> dict | None:
     """Largest face in a picture, as 0..1 fractions."""
-    image = cv2.imread(str(frame_path))
+    image = read_image(frame_path)
     faces = detect_faces(image) if image is not None else []
     if not faces:
         return None
@@ -51,7 +61,7 @@ def detect_facecam(frame_path: Path) -> dict | None:
 
 
 def chat_box_readable(frame_path: Path) -> bool:
-    image = cv2.imread(str(frame_path))
+    image = read_image(frame_path)
     if image is None:
         return False
     height, width = image.shape[:2]

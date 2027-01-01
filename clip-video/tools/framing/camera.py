@@ -28,6 +28,7 @@ INNERMOST_SHARE = 0.8
 MIN_RESCALE = 1.08
 CLEAR_BORDER = 0.6
 SAME_ROOM = 0.4
+CLEAR_ROOM = 0.8
 # Borders plus room, each at most 1. A hand in front of the face hides the room, not the borders.
 CLEAR_FIT = 1.0
 SAME_RECT_IOU = 0.95
@@ -268,20 +269,24 @@ def find_cameras(shots: list[Shot]) -> list[CameraView | None]:
         clear = min(CLEAR_BORDER, max(scores))
         known = [i for i, score in enumerate(scores) if score >= clear]
         rooms = [_room(shots[i], usual) for i in known]
-        usual_face, _ = _face_in([frame for i in known for frame in faces[i]], usual)
         for i, shot in enumerate(shots):
             if i in known:
                 views[i] = CameraView(usual, _face_in(faces[i], usual)[0])
                 continue
             # Unclear shot: the camera is where the borders and the room fit best together.
-            places = [CameraView(usual, _face_in(faces[i], usual)[0])]
-            if rescaled := _at_other_scale(usual, usual_face, faces[i], finders[i]):
-                places.append(rescaled)
-            alike = [max(_similarity(_room(shot, view.rect), room) for room in rooms) for view in places]
-            fit = [room + finders[i].score(view.rect) for room, view in zip(alike, places)]
-            best = int(np.argmax(fit))
-            if alike[best] >= SAME_ROOM or fit[best] >= CLEAR_FIT:
-                views[i] = places[best]
+            here = finders[i].score(usual) + _alike(shot, usual, rooms)
+            fit, rescaled = _at_other_scale(shot, usual, finders[i], rooms)
+            if rescaled and fit > max(here, CLEAR_FIT):
+                views[i] = CameraView(rescaled, _face_in(faces[i], rescaled)[0])
+            elif _alike(shot, usual, rooms) >= SAME_ROOM:
+                views[i] = CameraView(usual, _face_in(faces[i], usual)[0])
+        # An arm in front of a dark border hides it. Then only a place that other shots prove counts.
+        proven = {view.rect for view in views if view}
+        for i, shot in enumerate(shots):
+            if views[i] is None:
+                rect = max(proven, key=lambda place: _alike(shot, place, rooms))
+                if _alike(shot, rect, rooms) >= CLEAR_ROOM:
+                    views[i] = CameraView(rect, _face_in(faces[i], rect)[0])
     views = [view or _full_frame_view(*shot) for view, *shot in zip(views, faces, finders)]
     return _snap(_fill_gaps(shots, views))
 
@@ -320,19 +325,26 @@ def _similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.corrcoef(a.ravel(), b.ravel())[0, 1])
 
 
-def _at_other_scale(usual: Rect, usual_face: Rect | None, faces, finder: BorderFinder) -> CameraView | None:
-    """The camera, when the editor changed the picture scale in this shot."""
-    places = _rescaled(usual, Rect(0, 0, finder.w, finder.h))
-    score, rect = max(((finder.score(p), p) for p in places), key=lambda item: item[0], default=(0.0, usual))
-    if score < CLEAR_BORDER:
-        return None
-    face, _ = _face_in(faces, rect)
-    if face and usual_face:
-        # The streamer's face scales with the camera. A face in a game or on a poster does not.
-        growth = (face.h / usual_face.h) / (rect.h / usual.h)
-        if not 0.55 < growth < 1.6:
-            return None
-    return CameraView(rect, face)
+def _alike(shot: Shot, camera: Rect, rooms: list[np.ndarray]) -> float:
+    """How well the picture in ``camera`` fits the streamer's room, at most 1."""
+    room = _room(shot, camera)
+    return max(_similarity(room, known) for known in rooms)
+
+
+def _at_other_scale(
+    shot: Shot, usual: Rect, finder: BorderFinder, rooms: list[np.ndarray]
+) -> tuple[float, Rect | None]:
+    """The best place of the camera when the editor changed the picture scale, with its fit.
+
+    Neither sign is enough alone: a dark room has weak borders, and an app window has
+    clear borders without the room.
+    """
+    places = ((finder.score(place), place) for place in _rescaled(usual, Rect(0, 0, finder.w, finder.h)))
+    return max(
+        ((score + _alike(shot, place, rooms), place) for score, place in places if score >= MIN_LINE),
+        key=lambda item: item[0],
+        default=(0.0, None),
+    )
 
 
 def _full_frame_view(faces, finder: BorderFinder) -> CameraView | None:
